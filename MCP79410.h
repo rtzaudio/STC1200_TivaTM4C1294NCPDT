@@ -161,7 +161,8 @@ typedef enum MFP_POL {LOWPOL = 0, HIGHPOL} Polarity_t;
  *  @sa         MCP79410_Params_init()
  */
 typedef struct MCP79410_Params {
-    uint8_t dummy;
+    I2C_Handle          i2cHandle;
+    GateMutex_Handle    gateHandle;
 } MCP79410_Params;
 
 /*!
@@ -182,7 +183,7 @@ typedef struct MCP79410_Transaction {
  */
 typedef struct MCP79410_Object {
     I2C_Handle          i2cHandle;
-    GateMutex_Struct    gate;
+    GateMutex_Handle    gateHandle;
 } MCP79410_Object;
 
 /*!
@@ -209,7 +210,7 @@ typedef MCP79410_Object *MCP79410_Handle;
  *
    @sa     MCP79410_destruct()
  */
-MCP79410_Handle MCP79410_construct(MCP79410_Object *obj, I2C_Handle i2cHandle, MCP79410_Params *params);
+MCP79410_Handle MCP79410_construct(MCP79410_Object *obj, MCP79410_Params *params);
 
 /*!
  *  @brief  Function to initialize a given MCP79410 device
@@ -227,7 +228,7 @@ MCP79410_Handle MCP79410_construct(MCP79410_Object *obj, I2C_Handle i2cHandle, M
  *
    @sa     MCP79410_delete()
  */
-MCP79410_Handle MCP79410_create(I2C_Handle i2cHandle, MCP79410_Params *params);
+MCP79410_Handle MCP79410_create(MCP79410_Params *params);
 
 /*!
  *  @brief  Function to delete a MCP79410 instance

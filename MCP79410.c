@@ -47,9 +47,7 @@
 #define PIN_LOW  (0)
 
 /* Default MCP79410 parameters structure */
-const MCP79410_Params MCP79410_defaultParams = {
-    0,   /* dummy */
-};
+const MCP79410_Params MCP79410_defaultParams = { NULL, NULL };
 
 /* Static helper function prototypes */
 static Void MCP79410_destruct(MCP79410_Handle handle);
@@ -63,20 +61,19 @@ static uint8_t MCP79410_Read(MCP79410_Handle handle, uint8_t rtcc_reg);
 /*
  *  ======== MCP79410_construct ========
  */
-MCP79410_Handle MCP79410_construct(MCP79410_Object *obj, I2C_Handle i2cHandle, MCP79410_Params *params)
+MCP79410_Handle MCP79410_construct(MCP79410_Object *obj, MCP79410_Params *params)
 {
     /* Initialize the object's fields */
-    obj->i2cHandle = i2cHandle;
+    obj->i2cHandle  = params->i2cHandle;
+    obj->gateHandle = params->gateHandle;
 
-    GateMutex_construct(&(obj->gate), NULL);
-
-    return ((MCP79410_Handle)obj);
+    return (MCP79410_Handle)obj;
 }
 
 /*
  *  ======== MCP79410_create ========
  */
-MCP79410_Handle MCP79410_create(I2C_Handle i2cHandle, MCP79410_Params *params)
+MCP79410_Handle MCP79410_create(MCP79410_Params *params)
 {
     MCP79410_Handle handle;
     Error_Block eb;
@@ -86,12 +83,12 @@ MCP79410_Handle MCP79410_create(I2C_Handle i2cHandle, MCP79410_Params *params)
     handle = Memory_alloc(NULL, sizeof(MCP79410_Object), NULL, &eb);
 
     if (handle == NULL) {
-        return (NULL);
+        return NULL;
     }
 
-    handle = MCP79410_construct(handle, i2cHandle, params);
+    handle = MCP79410_construct(handle, params);
 
-    return (handle);
+    return handle;
 }
 
 /*
@@ -110,8 +107,6 @@ Void MCP79410_delete(MCP79410_Handle handle)
 Void MCP79410_destruct(MCP79410_Handle handle)
 {
     Assert_isTrue((handle != NULL), NULL);
-
-    GateMutex_destruct(&(handle->gate));
 }
 
 /*
@@ -135,35 +130,35 @@ void MCP79410_Initialize(MCP79410_Handle handle, RTCC_Struct *time, Format_t for
 void MCP79410_EnableOscillator(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t ST_bit = MCP79410_Read(handle, DAY);        // Read day + OSCON bit
     ST_bit = ST_bit | START_32KHZ;
     MCP79410_Write(handle, SEC,ST_bit);                 // START bit is located in the Sec register
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_DisableOscillator(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t ST_bit = MCP79410_Read(handle, DAY);        // Read day + OSCON bit
     ST_bit = ST_bit & ~START_32KHZ;
     MCP79410_Write(handle, SEC, ST_bit);                // START bit is located in the Sec regist
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 uint8_t MCP79410_IsRunning(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t mask = MCP79410_Read(handle, DAY);
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
     
     return ((mask & OSCRUN) == OSCRUN) ? TRUE : FALSE;
 }
@@ -171,7 +166,7 @@ uint8_t MCP79410_IsRunning(MCP79410_Handle handle)
 void MCP79410_GetTime(MCP79410_Handle handle, RTCC_Struct *current_time)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     current_time->sec     = MCP79410_bcd2dec(MCP79410_Read(handle, SEC) & (~START_32KHZ));
     current_time->min     = MCP79410_bcd2dec(MCP79410_Read(handle, MIN));
@@ -187,13 +182,13 @@ void MCP79410_GetTime(MCP79410_Handle handle, RTCC_Struct *current_time)
     current_time->month   = MCP79410_bcd2dec(MCP79410_Read(handle, MNTH) & ~(LPYR));
     current_time->year    = MCP79410_bcd2dec(MCP79410_Read(handle, YEAR));
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_SetTime(MCP79410_Handle handle, RTCC_Struct *time)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t sec     = MCP79410_Read(handle, SEC);       //Seconds
     uint8_t min     = 0;                                //Minutes
@@ -247,13 +242,13 @@ void MCP79410_SetTime(MCP79410_Handle handle, RTCC_Struct *time)
     MCP79410_Write(handle, MNTH, month);
     MCP79410_Write(handle, YEAR, year);
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_SetHourFormat(MCP79410_Handle handle, Format_t format)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     MCP79410_DisableOscillator(handle);                 //Diable clock
     uint8_t Format_bit = MCP79410_Read(handle, HOUR);   //Read hour format bit
@@ -264,13 +259,13 @@ void MCP79410_SetHourFormat(MCP79410_Handle handle, Format_t format)
     MCP79410_Write(handle, HOUR,Format_bit);            //START bit is located in the Sec register
     MCP79410_EnableOscillator(handle);                  //Enable clock
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_SetPMAM(MCP79410_Handle handle, PMAM_t meridian)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     MCP79410_DisableOscillator(handle);                 //Diable clock
     uint8_t PMAM_bit = MCP79410_Read(handle, HOUR);     //Read meridian bit
@@ -281,13 +276,13 @@ void MCP79410_SetPMAM(MCP79410_Handle handle, PMAM_t meridian)
     MCP79410_Write(handle, HOUR, PMAM_bit);             //Update PM/AM meridian bit
     MCP79410_EnableOscillator(handle);                  //Enable clock
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_EnableAlarm(MCP79410_Handle handle, Alarm_t alarm)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t ctrl_bits = MCP79410_Read(handle, CTRL);
 
@@ -302,13 +297,13 @@ void MCP79410_EnableAlarm(MCP79410_Handle handle, Alarm_t alarm)
         MCP79410_Write(handle, CTRL, ctrl_bits);
     }
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_DisableAlarm(MCP79410_Handle handle, Alarm_t alarm)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t ctrl_bits = MCP79410_Read(handle, CTRL);
 
@@ -323,13 +318,13 @@ void MCP79410_DisableAlarm(MCP79410_Handle handle, Alarm_t alarm)
         MCP79410_Write(handle, CTRL, ctrl_bits);
     }
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 AlarmStatus_t MCP79410_GetAlarmStatus(MCP79410_Handle handle, Alarm_t alarm)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     AlarmStatus_t status;
     uint8_t temp;
@@ -341,7 +336,7 @@ AlarmStatus_t MCP79410_GetAlarmStatus(MCP79410_Handle handle, Alarm_t alarm)
 
     status = (AlarmStatus_t)((temp & ALMx_IF) == ALMx_IF) ? SET : NOT_SET;
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 
     return status;
 }
@@ -349,7 +344,7 @@ AlarmStatus_t MCP79410_GetAlarmStatus(MCP79410_Handle handle, Alarm_t alarm)
 void MCP79410_ClearInterruptFlag(MCP79410_Handle handle, Alarm_t alarm)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t temp;
 
@@ -366,13 +361,13 @@ void MCP79410_ClearInterruptFlag(MCP79410_Handle handle, Alarm_t alarm)
         MCP79410_Write(handle, ALM1WDAY, temp);     //Enable backup battery mode
     }
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_SetAlarmTime(MCP79410_Handle handle, RTCC_Struct *time, Alarm_t alarm)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t sec     = MCP79410_dec2bcd(time->sec);
     uint8_t min     = MCP79410_dec2bcd(time->min);
@@ -400,13 +395,13 @@ void MCP79410_SetAlarmTime(MCP79410_Handle handle, RTCC_Struct *time, Alarm_t al
         MCP79410_Write(handle, ALM1MTH, month);
     }
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
  
 void MCP79410_SetAlarmMFPPolarity(MCP79410_Handle handle, Polarity_t MFP_pol, Alarm_t alarm)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t Polarity_bit = 0;
     
@@ -425,13 +420,13 @@ void MCP79410_SetAlarmMFPPolarity(MCP79410_Handle handle, Polarity_t MFP_pol, Al
     else
         MCP79410_Write(handle, ALM1WDAY, Polarity_bit);     //Update polarity bit for Alarm 1
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
  
 void MCP79410_SetAlarmMatch(MCP79410_Handle handle, Match_t match,Alarm_t alarm)
 {   
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t AlarmRegister = 0;
 
@@ -480,13 +475,13 @@ void MCP79410_SetAlarmMatch(MCP79410_Handle handle, Match_t match,Alarm_t alarm)
             break;
     }   
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_SetMFP_Functionality(MCP79410_Handle handle, MFP_t mode)
 {   
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t MFP_bits = MCP79410_Read(handle, CTRL);
     
@@ -516,13 +511,13 @@ void MCP79410_SetMFP_Functionality(MCP79410_Handle handle, MFP_t mode)
             break;  
     }
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_SetMFP_GPOStatus(MCP79410_Handle handle, Polarity_t status)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     //General Purpose Output mode only available when (SQWEN = 0, ALM0EN = 0, and ALM1EN = 0):
     uint8_t gpo_bit = MCP79410_Read(handle, CTRL);
@@ -538,13 +533,13 @@ void MCP79410_SetMFP_GPOStatus(MCP79410_Handle handle, Polarity_t status)
         MCP79410_Write(handle, CTRL, gpo_bit);
     }
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 uint8_t MCP79410_CheckPowerFailure(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t PowerFailure_bit = MCP79410_Read(handle, DAY);      //Read meridian bit
     uint8_t PowerFail;
@@ -552,7 +547,7 @@ uint8_t MCP79410_CheckPowerFailure(MCP79410_Handle handle)
     PowerFailure_bit &= ~PWRFAIL;                               // Clear Power failure bit
     MCP79410_Write(handle, DAY, PowerFailure_bit);              //Update PM/AM meridian bit
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 
     return PowerFail;
 }
@@ -560,12 +555,12 @@ uint8_t MCP79410_CheckPowerFailure(MCP79410_Handle handle)
 uint8_t MCP79410_IsVbatEnabled(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t temp;
     temp = MCP79410_Read(handle, DAY);      //The 3rd bit of the RTCC_RTCC day register controls VBATEN
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
     
     return ((temp & VBATEN) == VBATEN) ? TRUE : FALSE;
 }
@@ -573,53 +568,53 @@ uint8_t MCP79410_IsVbatEnabled(MCP79410_Handle handle)
 void MCP79410_EnableVbat(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t temp;
     temp = MCP79410_Read(handle, DAY);      //The 3rd bit of the RTCC_RTCC day register controls VBATEN
     temp = (temp | VBATEN);                 //Set 3rd bit to enable backup battery mode
     MCP79410_Write(handle, DAY, temp);      //Enable backup battery mode
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_DisableVbat(MCP79410_Handle handle)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     uint8_t temp;
     temp = MCP79410_Read(handle, DAY);      //The 3rd bit of the RTCC_RTCC day register controls VBATEN
     temp = (temp & VBAT_DIS);               //Clear 3rd bit to disable backup battery mode
     MCP79410_Write(handle, DAY, temp);      //Enable backup battery mode
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_GetPowerUpTime(MCP79410_Handle handle, RTCC_Struct *powerup_time)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     powerup_time->min   = MCP79410_bcd2dec(MCP79410_Read(handle, PWRUPMIN));
     powerup_time->hour  = MCP79410_bcd2dec(MCP79410_Read(handle, PWRUPHOUR));
     powerup_time->date  = MCP79410_bcd2dec(MCP79410_Read(handle, PWRUPDATE));
     powerup_time->month = MCP79410_bcd2dec(MCP79410_Read(handle, PWRUPMTH));
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 void MCP79410_GetPowerDownTime(MCP79410_Handle handle, RTCC_Struct *powerdown_time)
 {
     IArg key;
-    key = GateMutex_enter(GateMutex_handle(&(handle->gate)));
+    key = GateMutex_enter(handle->gateHandle);
 
     powerdown_time->min   = MCP79410_bcd2dec(MCP79410_Read(handle, PWRDNMIN));
     powerdown_time->hour  = MCP79410_bcd2dec(MCP79410_Read(handle, PWRDNHOUR));
     powerdown_time->date  = MCP79410_bcd2dec(MCP79410_Read(handle, PWRDNDATE));
     powerdown_time->month = MCP79410_bcd2dec(MCP79410_Read(handle, PWRDNMTH));
 
-    GateMutex_leave(GateMutex_handle(&(handle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 }
 
 /*

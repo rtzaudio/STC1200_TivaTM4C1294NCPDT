@@ -13,7 +13,7 @@
 #ifndef _SMPTE_H_
 #define _SMPTE_H_
 
-/* SMPTE CONTROLLER SPI SLAVE REGISTERS
+/* SMPTE CONTROLLER SPI READ STREAM DATA
  *
  * All registers are 16-bits with the upper word containing the command
  * and flag bits. The lower 8-bits contains any associated data byte.
@@ -49,19 +49,25 @@
  *                 HOUR                             MINS
  */
 
-#include "../STC_SMPTE_TivaTM4C123AE6PM/STC_SMPTE_SPI.h"
+#include "../STC_SMPTE_TivaTM4C123AE6PM/STC_SMPTE_CTL.h"
 
 /*** DATA STRUCTURES *******************************************************/
 
+#define SMPTE_I2C_WRITE (0x4E >> 1)     /* SMPTE device addr for WRITES   */
+#define SMPTE_I2C_READ  (0x4F >> 1)     /* SMPTE device addr for READS    */
+
 typedef struct SMPTE_Params {
-    SPI_Handle          spiHandle;
-    uint32_t            gpioCS;         /* Chip select in Board.h */
+    uint32_t            gpioCS;         /* SPI port CS defined in Board.h */
+    SPI_Handle          spiHandle;      /* SPI timecode reader port       */
+    I2C_Handle          i2cHandle;      /* SMPTE controller cmd port      */
+    GateMutex_Handle    gateHandle;     /* mutex gate for MT support      */
 } SMPTE_Params;
 
 typedef struct SMPTE_Object {
-    SPI_Handle          spiHandle;
-    uint32_t            gpioCS;         /* Chip select in Board.h */
-    GateMutex_Struct    gate;
+    uint32_t            gpioCS;         /* SPI port CS defined in Board.h */
+    SPI_Handle          spiHandle;      /* SPI timecode reader port       */
+    I2C_Handle          i2cHandle;      /* SMPTE controller cmd port      */
+    GateMutex_Handle    gateHandle;     /* mutex gate for MT support      */
 } SMPTE_Object;
 
 typedef SMPTE_Object *SMPTE_Handle;
@@ -75,16 +81,15 @@ Void SMPTE_Params_init(SMPTE_Params *params);
 Void SMPTE_delete(SMPTE_Handle handle);
 Void SMPTE_destruct(SMPTE_Handle handle);
 
-bool SMPTE_init(void);
-bool SMPTE_probe(void);
-bool SMPTE_get_revid(uint16_t* revid);
-
-bool SMPTE_decoder_start(void);
-bool SMPTE_decoder_stop(void);
-
-bool SMPTE_encoder_start(bool reset);
-bool SMPTE_encoder_stop(void);
-bool SMPTE_encoder_set_time(uint8_t hours, uint8_t mins,
+bool SMPTE_startup(SMPTE_Handle handle);
+bool SMPTE_probe(SMPTE_Handle handle);
+bool SMPTE_get_revid(SMPTE_Handle handle, uint16_t* revid);
+bool SMPTE_decoder_start(SMPTE_Handle handle);
+bool SMPTE_decoder_stop(SMPTE_Handle handle);
+bool SMPTE_encoder_start(SMPTE_Handle handle, bool reset);
+bool SMPTE_encoder_stop(SMPTE_Handle handle);
+bool SMPTE_encoder_set_time(SMPTE_Handle handle,
+                            uint8_t hours, uint8_t mins,
                             uint8_t secs, uint8_t frame);
 
 #endif  /* _SMPTE_H_ */

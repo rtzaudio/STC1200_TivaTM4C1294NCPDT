@@ -126,6 +126,9 @@ Mailbox_Handle g_mailboxLocate  = NULL;
 Mailbox_Handle g_mailboxRemote  = NULL;
 Mailbox_Handle g_mailboxCommand = NULL;
 
+/* Mutex for I2C0 with several devices */
+GateMutex_Handle g_hMutexI2C0;
+
 /* Static Function Prototypes */
 static void Init_Hardware();
 static void Init_Peripherals(void);
@@ -150,6 +153,7 @@ int main(void)
     Error_Block eb;
 	Task_Params taskParams;
     Mailbox_Params mboxParams;
+    GateMutex_Params mutexParams;
 
     memset(&g_sys, 0, sizeof(g_sys));
 
@@ -181,27 +185,34 @@ int main(void)
     /* Default hardware initialization */
     Init_Hardware();
 
+    /* Create a global mutex for I2C0. We have serveral devices (RTC, MAC eprom, SMPTE I/O card)
+     * on this bus, so we mutex all calls to the I2C0 bus to ensure we only communicate with
+     * one device at a time.
+     */
+    Error_init(&eb);
+    GateMutex_Params_init(&mutexParams);
+    if ((g_hMutexI2C0 = GateMutex_create(&mutexParams, &eb)) == NULL) {
+        System_abort("Mutex create failed\n");
+    }
+
     /* Create command task mailbox */
     Error_init(&eb);
     Mailbox_Params_init(&mboxParams);
-    g_mailboxCommand = Mailbox_create(sizeof(CommandMessage), 8, &mboxParams, &eb);
-    if (g_mailboxCommand == NULL) {
+    if ((g_mailboxCommand = Mailbox_create(sizeof(CommandMessage), 8, &mboxParams, &eb)) == NULL) {
         System_abort("Mailbox create failed\n");
     }
 
     /* Create locater task mailbox */
     Error_init(&eb);
     Mailbox_Params_init(&mboxParams);
-    g_mailboxLocate = Mailbox_create(sizeof(LocateMessage), 8, &mboxParams, &eb);
-    if (g_mailboxLocate == NULL) {
+    if ((g_mailboxLocate = Mailbox_create(sizeof(LocateMessage), 8, &mboxParams, &eb)) == NULL) {
         System_abort("Mailbox create failed\n");
     }
 
     /* Create display task mailbox */
     Error_init(&eb);
     Mailbox_Params_init(&mboxParams);
-    g_mailboxRemote = Mailbox_create(sizeof(RAMP_MSG), 16, &mboxParams, &eb);
-    if (g_mailboxRemote == NULL) {
+    if ((g_mailboxRemote = Mailbox_create(sizeof(RAMP_MSG), 16, &mboxParams, &eb)) == NULL) {
         System_abort("Mailbox create failed\n");
     }
 
@@ -217,9 +228,6 @@ int main(void)
     taskParams.stackSize = 2048;
     taskParams.priority  = 5;
     Task_create((Task_FuncPtr)MainTaskFxn, &taskParams, &eb);
-
-    System_printf("Starting STC1200 execution.\n");
-    System_flush();
 
     /* Start BIOS */
     BIOS_start();
@@ -309,38 +317,92 @@ void Init_Hardware()
 
 void Init_Peripherals(void)
 {
-    SDSPI_Params sdParams;
-    //UART_Params uartParams;
-    I2C_Params  i2cParams;
+    SPI_Handle      spiHandle;
+    SPI_Params      spiParams;
+    SDSPI_Params    sdParams;
+    I2C_Params      i2cParams;
+    MCP79410_Params rtcParams;
+    SMPTE_Params    smpteParams;
 
-    /*
-     * Open I2C-0 bus, read MAC, S/N and probe if RTC available
+    /* Reset the capstan reference clock and set the default
+     * output frequency to 9600Hz to the capstan board. The
+     * AD9837 hardware is located on the SMPTE daughter card.
      */
+    AD9837_init();
+    AD9837_reset();
 
+    /* Open I2C-0 bus, read MAC, S/N and probe if RTC available. Note
+     * we have several devices on the I2C0, the RTC, MAC EPROM and the
+     * SMPTE expansion command control over I2C0. The expansio I/O SPI
+     * bus is used to exclusively read streaming time code data.
+     */
     I2C_Params_init(&i2cParams);
-
     i2cParams.transferCallbackFxn = NULL;
     i2cParams.transferMode        = I2C_MODE_BLOCKING;
     i2cParams.bitRate             = I2C_100kHz;
 
-    if ((g_sys.handleI2C0 = I2C_open(STC1200_I2C0, &i2cParams)) == NULL)
-    {
-        System_printf("Error: Unable to openI2C0 port\n");
-        System_flush();
+    if ((g_sys.handleI2C0 = I2C_open(STC1200_I2C0, &i2cParams)) == NULL) {
+        System_abort("Unable to openI2C0 port\n");
     }
 
-    /* Read the globally unique serial number from the AT24MAC EPROM.
-     * We also read a 6-byte MAC address from this EPROM part.
+    /* Read the globally unique serial number from the AT24MAC EPROM. We
+     * also read a 6-byte MAC address from this EPROM part. Since we only
+     * read this device at startup, no need to mutex the I2C0 bus yet.
      */
-    if (!ReadGUIDS(g_sys.handleI2C0, g_sys.ui8SerialNumberSTC, g_sys.ui8MAC))
+    if (!ReadGUIDS(g_sys.handleI2C0,
+                   g_sys.ui8SerialNumberSTC,
+                   g_sys.ui8MAC))
     {
         System_printf("Read Serial Number Failed!\n");
         System_flush();
     }
 
+    /* Create the SMPTE controller connected to an SPI slave port and
+     * the I2C0 bus. The SPI slave reads SMPTE data continuously when
+     * present, otherwise blocked sleeping. Note we also attach the
+     * shared I2C0 bus thats used to send commands to the SMPTE
+     * controller, and these are all synchronized via a global
+     * mutex to protect multiple tasks accessing the chain of
+     * devices on the I2C0 bus.
+     */
+
+    /* 1 Mhz, Motorola format, polarity=1, phase=0 */
+    SPI_Params_init(&spiParams);
+    spiParams.mode         = SPI_SLAVE;
+    spiParams.transferMode = SPI_MODE_BLOCKING;
+    spiParams.frameFormat  = SPI_POL1_PHA0;
+    spiParams.bitRate      = 1000000;
+    spiParams.dataSize     = 16;
+
+    /* Open the SPI slave port */
+    if ((spiHandle = SPI_open(Board_SPI_EXPIO_SMPTE, &spiParams)) == NULL) {
+        System_abort("SPI0 open failed\n");
+    }
+
+    /* The SPI port is created, now add it's handle and the
+     * global I2C0 handle to the SMPTE params object and create
+     * SMPTE controller interface object with these handles. Note
+     * we also pass in the global gate mutex that all functions
+     * must use to synchronize the I2C calls from multiple tasks.
+     */
+    SMPTE_Params_init(&smpteParams);
+    smpteParams.gpioCS     = Board_SPI_EXPIO_SMPTE;     /* SPI slave port chip select       */
+    smpteParams.spiHandle  = spiHandle;                 /* SPI port SMPTE slave reads from  */
+    smpteParams.i2cHandle  = g_sys.handleI2C0;          /* handle to I2C0 port already open */
+    smpteParams.gateHandle = g_hMutexI2C0;              /* mutex to synchronize I2C0 access */
+
+    /* Create the SMPTE object attached to SPI slave and I2C0 command bus */
+    if ((g_sys.handleSMPTE = SMPTE_create(&smpteParams)) == NULL) {
+        System_abort("SMPTE create failed\n");
+    }
+
+    /* Initialize the parameters to the RTC object */
+    MCP79410_Params_init(&rtcParams);
+    rtcParams.i2cHandle  = g_sys.handleI2C0;            /* handle to I2C0 port already open  */
+    rtcParams.gateHandle = g_hMutexI2C0;                /* mutex to synchronize I2C0 access  */
+
     /* Create and initialize the MCP79410 RTC object attached to I2C0 also */
-    if ((g_sys.handleRTC = MCP79410_create(g_sys.handleI2C0, NULL)) == NULL)
-    {
+    if ((g_sys.handleRTC = MCP79410_create(&rtcParams)) == NULL) {
         System_abort("MCP79410_create failed\n");
     }
 
@@ -366,7 +428,6 @@ void Init_Peripherals(void)
     /*
      * Initialize the SD drive for operation
      */
-
     SDSPI_Params_init(&sdParams);
 
     if ((g_sys.handleSD = SDSPI_open(Board_SPI_SDCARD, 0, &sdParams)) == NULL)
@@ -401,15 +462,11 @@ void Init_Application(void)
     /* Set default reference frequency */
     g_sys.ref_freq = g_sys.cfgSTC.ref_freq;
 
-    /* Startup the IPC server tasks */
-    IPC_Server_startup();
-
-    /* Reset the capstan reference clock and set the default
-     * output frequency to 9600Hz to the capstan board. The
-     * AD9837 hardware is located on the SMPTE daughter card.
+    /* Startup the IPC server tasks, these communicate back and forth
+     * to the DTC controller via UARTs to control and monitor the
+     * transport status.
      */
-    AD9837_init();
-    AD9837_reset();
+    IPC_Server_startup();
 
     /* Get number of tracks DCS is configured for. Note DIP
      * switch #1 must be on to enable using the track controller.
@@ -443,7 +500,11 @@ void Init_Application(void)
         }
     }
 
-    /* Open the IPC channel on UART-B to the DTC */
+    /* Open up a second IPC channel on UART-B to the DTC. This is a one way
+     * channel used to get and set configuration parameters and other settings.
+     * The DTC never talks back over this channel, only receives command requests
+     * and returns a status response or other data.
+     */
     g_sys.ipcToDTC = IPCToDTC_Open();
 
     if (g_sys.ipcToDTC != NULL)
@@ -474,22 +535,11 @@ void Init_Application(void)
     /* Startup the debug console task */
     CLI_init();
 
-    /* Initialize SMPTE card if found */
-    SMPTE_init();
-
-    /* Initialize SMPTE daughter card if installed */
-    if (SMPTE_probe())
-    {
-        g_sys.smpteFound = true;
-        SMPTE_encoder_stop();
-        SMPTE_decoder_start();
-    }
-
     /* Startup the wired remote task */
     Remote_Task_startup();
 
     /*
-     * Create the various system tasks
+     * Create the tape postion reader taks and locator task.
      */
 
     Error_init(&eb);
@@ -503,6 +553,18 @@ void Init_Application(void)
     taskParams.stackSize = 1024;
     taskParams.priority  = 12;
     Task_create((Task_FuncPtr)LocateTaskFxn, &taskParams, &eb);
+
+    /* Attempt to initialize the SMPTE daughter card if installed */
+    if (SMPTE_probe(g_sys.handleSMPTE))
+    {
+        g_sys.smpteFound = true;
+        /* Start the SMPTE reader task on the SMPTE card SPI port */
+        SMPTE_startup(g_sys.handleSMPTE);
+        /* Ensure encoder is stopped */
+        SMPTE_encoder_stop(g_sys.handleSMPTE);
+        /* Enable the decoder to read data */
+        SMPTE_decoder_start(g_sys.handleSMPTE);
+    }
 
     /* Startup the MIDI services tasks */
     MIDI_Server_startup();
@@ -524,66 +586,77 @@ void Init_Application(void)
 }
 
 //*****************************************************************************
-// Default Device initialization
+// HWI Callback function for RESET button on transport tape roller/counter.
 //*****************************************************************************
 
-int ConfigSave(int level)
+void gpioButtonResetHwi(unsigned int index)
 {
-    /* Copy the current runtime track state table to the configuration
-     * track state table and save to EEPROM. Next time the application
-     * loads it will load whatever track states are stored in EPROM.
-     */
+	uint32_t btn;
+    CommandMessage msg;
 
-    if (level > 0)
+    /* Read the stop button press state */
+    btn = GPIO_read(Board_BTN_RESET);
+
+    if (btn)
     {
-        /* Set current track states the defaults */
-        memcpy(g_sys.cfgSTC.trackState, g_sys.trackState, DCS_NUM_TRACKS);
-
-        /* Set current tape speed as the default */
-        g_sys.cfgSTC.tapeSpeed = (uint8_t)g_sys.tapeSpeed;
+    	GPIO_disableInt(Board_BTN_RESET);
+	    msg.command = SWITCHPRESS;
+	    msg.param   = Board_BTN_RESET;
+		Mailbox_post(g_mailboxCommand, &msg, BIOS_NO_WAIT);
     }
-
-    /* Write the parameters to EEPROM */
-    return SysParamsWrite(&g_sys.cfgSTC);
 }
 
-/* Load system configuration from EPROM */
+//*****************************************************************************
+// HWI Callback function for CUE button on transport tape roller/counter.
+//*****************************************************************************
 
-int ConfigLoad(int level)
+void gpioButtonCueHwi(unsigned int index)
 {
-    int rc;
+	uint32_t btn;
+    CommandMessage msg;
 
-    if ((rc = SysParamsRead(&g_sys.cfgSTC)) == 0)
+    /* Read the stop button press state */
+    btn = GPIO_read(Board_BTN_CUE);
+
+    if (btn)
     {
-        if (level > 0)
-        {
-            /* Set current track states the defaults */
-            memcpy(g_sys.trackState, g_sys.cfgSTC.trackState, DCS_NUM_TRACKS);
-
-            /* Set current tape speed as the default */
-            g_sys.tapeSpeed = g_sys.cfgSTC.tapeSpeed;
-        }
+    	GPIO_disableInt(Board_BTN_CUE);
+	    msg.command = SWITCHPRESS;
+	    msg.param   = Board_BTN_CUE;
+		Mailbox_post(g_mailboxCommand, &msg, BIOS_NO_WAIT);
     }
-
-    return rc;
 }
 
-/* Reset current configuration to defaults */
+//*****************************************************************************
+// HWI Callback function for SEARCH button on transport tape roller/counter.
+//*****************************************************************************
 
-int ConfigReset(int level)
+void gpioButtonSearchHwi(unsigned int index)
 {
-    InitSysDefaults(&g_sys.cfgSTC);
+	uint32_t btn;
+    CommandMessage msg;
 
-    if (level > 0)
+    /* Read the stop button press state */
+    btn = GPIO_read(Board_BTN_SEARCH);
+
+    if (btn)
     {
-        /* Set current track states the defaults */
-        memcpy(g_sys.trackState, g_sys.cfgSTC.trackState, DCS_NUM_TRACKS);
-
-        /* Set current tape speed as the default */
-        g_sys.tapeSpeed = g_sys.cfgSTC.tapeSpeed;
+        GPIO_disableInt(Board_BTN_SEARCH);
+	    msg.command = SWITCHPRESS;
+	    msg.param   = Board_BTN_SEARCH;
+		Mailbox_post(g_mailboxCommand, &msg, BIOS_NO_WAIT);
     }
+}
 
-    return 0;
+//*****************************************************************************
+// HWI Callback function for STOP/PLAY/FWD/REWIND buttons
+//*****************************************************************************
+
+void gpioButtonStopHwi(unsigned int index)
+{
+    uint32_t key = Hwi_disable();
+    g_sys.searchCancel = TRUE;
+    Hwi_restore(key);
 }
 
 //*****************************************************************************
@@ -611,7 +684,7 @@ Void MainTaskFxn(UArg arg0, UArg arg1)
         /* Blink LED fast when search in progress */
         timeout =  (g_sys.searching) ? 100 : 1000;
 
-    	/* Wait for a message up to 1 second */
+        /* Wait for a message up to 1 second */
         if (!Mailbox_pend(g_mailboxCommand, &msgCmd, timeout))
         {
             /* read the time and date */
@@ -619,9 +692,9 @@ Void MainTaskFxn(UArg arg0, UArg arg1)
 
             g_sys.timeDate = timeDate;
 
-        	/* No message, blink the LED */
-    		GPIO_toggle(Board_STAT_LED);
-    		continue;
+            /* No message, blink the LED */
+            GPIO_toggle(Board_STAT_LED);
+            continue;
         }
 
         /*
@@ -634,27 +707,27 @@ Void MainTaskFxn(UArg arg0, UArg arg1)
 
         switch(msgCmd.param)
         {
-		case Board_BTN_RESET:
+        case Board_BTN_RESET:
 
-			/* Zero tape timer at current tape location */
-			PositionZeroReset();
+            /* Zero tape timer at current tape location */
+            PositionZeroReset();
 
-			/* Debounce button delay */
-			Task_sleep(DEBOUNCE_TIME);
+            /* Debounce button delay */
+            Task_sleep(DEBOUNCE_TIME);
 
-			/* Wait for button to release, then re-enable interrupt */
-			do {
-		        btn = GPIO_read(Board_BTN_RESET);
-		        Task_sleep(10);
-		    } while (btn);
+            /* Wait for button to release, then re-enable interrupt */
+            do {
+                btn = GPIO_read(Board_BTN_RESET);
+                Task_sleep(10);
+            } while (btn);
 
-			GPIO_enableInt(Board_BTN_RESET);
-			break;
+            GPIO_enableInt(Board_BTN_RESET);
+            break;
 
-		case Board_BTN_CUE:
+        case Board_BTN_CUE:
 
-			/* Store the current search home cue position */
-			CuePointSet(CUE_POINT_HOME, g_sys.tapePosition, CF_ACTIVE);
+            /* Store the current search home cue position */
+            CuePointSet(CUE_POINT_HOME, g_sys.tapePosition, CF_ACTIVE);
 
             /* Debounce button delay */
             Task_sleep(DEBOUNCE_TIME);
@@ -666,16 +739,16 @@ Void MainTaskFxn(UArg arg0, UArg arg1)
             } while (btn);
 
             GPIO_enableInt(Board_BTN_CUE);
-			break;
+            break;
 
-		case Board_BTN_SEARCH:
+        case Board_BTN_SEARCH:
 
-			/* Begin locate to last cue point memory. This is the
-			 * memory used by the cue/search buttons on the transport.
-			 */
-			LocateSearch(CUE_POINT_HOME, 0);
+            /* Begin locate to last cue point memory. This is the
+             * memory used by the cue/search buttons on the transport.
+             */
+            LocateSearch(CUE_POINT_HOME, 0);
 
-			/* Debounce button delay */
+            /* Debounce button delay */
             Task_sleep(DEBOUNCE_TIME);
 
             /* Wait for button to release, then re-enable interrupt */
@@ -684,90 +757,13 @@ Void MainTaskFxn(UArg arg0, UArg arg1)
                 Task_sleep(10);
             } while (btn);
 
-			GPIO_enableInt(Board_BTN_SEARCH);
-			break;
+            GPIO_enableInt(Board_BTN_SEARCH);
+            break;
 
-		default:
-			break;
+        default:
+            break;
         }
     }
-}
-
-//*****************************************************************************
-// HWI Callback function for RESET button on transport tape roller/counter.
-//*****************************************************************************
-
-void gpioButtonResetHwi(unsigned int index)
-{
-	uint32_t btn;
-    CommandMessage msg;
-
-    /* Read the stop button press state */
-    btn = GPIO_read(Board_BTN_RESET);
-
-    if (btn)
-    {
-    	GPIO_disableInt(Board_BTN_RESET);
-
-	    msg.command = SWITCHPRESS;
-	    msg.param   = Board_BTN_RESET;
-		Mailbox_post(g_mailboxCommand, &msg, BIOS_NO_WAIT);
-    }
-}
-
-//*****************************************************************************
-// HWI Callback function for CUE button on transport tape roller/counter.
-//*****************************************************************************
-
-void gpioButtonCueHwi(unsigned int index)
-{
-	uint32_t btn;
-    CommandMessage msg;
-
-    /* Read the stop button press state */
-    btn = GPIO_read(Board_BTN_CUE);
-
-    if (btn)
-    {
-    	GPIO_disableInt(Board_BTN_CUE);
-
-	    msg.command = SWITCHPRESS;
-	    msg.param   = Board_BTN_CUE;
-		Mailbox_post(g_mailboxCommand, &msg, BIOS_NO_WAIT);
-    }
-}
-
-//*****************************************************************************
-// HWI Callback function for SEARCH button on transport tape roller/counter.
-//*****************************************************************************
-
-void gpioButtonSearchHwi(unsigned int index)
-{
-	uint32_t btn;
-    CommandMessage msg;
-
-    /* Read the stop button press state */
-    btn = GPIO_read(Board_BTN_SEARCH);
-
-    if (btn)
-    {
-        GPIO_disableInt(Board_BTN_SEARCH);
-
-	    msg.command = SWITCHPRESS;
-	    msg.param   = Board_BTN_SEARCH;
-		Mailbox_post(g_mailboxCommand, &msg, BIOS_NO_WAIT);
-    }
-}
-
-//*****************************************************************************
-// HWI Callback function for STOP/PLAY/FWD/REWIND buttons
-//*****************************************************************************
-
-void gpioButtonStopHwi(unsigned int index)
-{
-    uint32_t key = Hwi_disable();
-    g_sys.searchCancel = TRUE;
-    Hwi_restore(key);
 }
 
 // End-Of-File

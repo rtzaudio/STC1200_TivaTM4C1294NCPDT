@@ -17,6 +17,7 @@
 #include "LocateTask.h"
 #include "MCP79410.h"
 #include "AD9837.h"
+#include "SMPTE.h"
 
 #include "IPCFrame.h"
 #include "IPCCMD.h"
@@ -39,7 +40,7 @@
  * to be reset or not.
  */
 #define FIRMWARE_VER        3           /* firmware version */
-#define FIRMWARE_REV        6           /* firmware revision */
+#define FIRMWARE_REV        7           /* firmware revision */
 #define FIRMWARE_BUILD      1           /* firmware build number */
 #define FIRMWARE_MIN_BUILD  1           /* min build req'd to force reset */
 
@@ -121,7 +122,8 @@ typedef struct _SYSDAT
     Event_Handle    handleEventQEI;
     SDSPI_Handle    handleSD;
     I2C_Handle      handleI2C0;
-    MCP79410_Handle handleRTC;
+    MCP79410_Handle handleRTC;                  /* MCP79410 RTC handle        */
+    SMPTE_Handle    handleSMPTE;                /* SMPTE controller handle    */
     RTCC_Struct     timeDate;
     bool            rtcFound;                   /* true if MCP79410 RTC found */
     UART_Handle     handleUartDCS;
@@ -160,9 +162,5 @@ extern SYSDAT g_sys;
 
 /* Function Prototypes */
 int main(void);
-
-int ConfigSave(int level);
-int ConfigLoad(int level);
-int ConfigReset(int level);
 
 #endif /* __STC1200_H */

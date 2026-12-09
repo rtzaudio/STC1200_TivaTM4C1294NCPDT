@@ -79,22 +79,18 @@
 /* STC1200 Board Header file */
 #include "STC1200.h"
 #include "Board.h"
-#include "SMPTE.h"
 
 /* Default AT45DB parameters structure */
 const SMPTE_Params SMPTE_defaultParams = {
+    0,
     NULL,
-    0
+    NULL,
+    NULL
 };
 
-/* Static Data Items */
-static SMPTE_Handle g_smpteHandle;
-
-static Semaphore_Handle g_smpteIntSemaphore;
-
 /* Static Function Prototypes */
-static bool SMPTE_WriteReg(uint16_t opcode);
-static bool SMPTE_ReadReg(uint16_t opcode, uint16_t *result);
+static bool SMPTE_WriteReg(SMPTE_Handle handle, uint16_t reg);
+static bool SMPTE_ReadReg(SMPTE_Handle handle, uint16_t reg, uint16_t *result);
 static Void gpioSMPTEHwi(unsigned int index);
 static Void SMPTEReadTask(UArg arg0, UArg arg1);
 
@@ -105,10 +101,10 @@ static Void SMPTEReadTask(UArg arg0, UArg arg1);
 SMPTE_Handle SMPTE_construct(SMPTE_Object *obj, SMPTE_Params *params)
 {
     /* Initialize the object's fields */
-    obj->spiHandle = params->spiHandle;
-    obj->gpioCS    = params->gpioCS;
-
-    GateMutex_construct(&(obj->gate), NULL);
+    obj->gpioCS     = params->gpioCS;
+    obj->spiHandle  = params->spiHandle;
+    obj->i2cHandle  = params->i2cHandle;
+    obj->gateHandle = params->gateHandle;
 
     return (SMPTE_Handle)obj;
 }
@@ -140,8 +136,6 @@ Void SMPTE_delete(SMPTE_Handle handle)
 Void SMPTE_destruct(SMPTE_Handle handle)
 {
     Assert_isTrue((handle != NULL), NULL);
-
-    GateMutex_destruct(&(handle->gate));
 }
 
 Void SMPTE_Params_init(SMPTE_Params *params)
@@ -152,44 +146,24 @@ Void SMPTE_Params_init(SMPTE_Params *params)
 }
 
 //*****************************************************************************
-// Initialize SPI0 to expansion connector for SMPTE daughter card
+// Initialize reader task to read SPI0 from SMPTE daugher on the STC
+// expansion connector.
 //*****************************************************************************
 
-bool SMPTE_init(void)
+bool SMPTE_startup(SMPTE_Handle handle)
 {
-    SPI_Handle spiHandle;
-    SPI_Params spiParams;
-    SMPTE_Params smpteParams;
     Task_Params taskParams;
     Error_Block eb;
 
-    /* 1 Mhz, Moto fmt, polarity 1, phase 0 */
-    SPI_Params_init(&spiParams);
-
-    spiParams.mode         = SPI_MASTER;
-    spiParams.transferMode = SPI_MODE_BLOCKING;
-    spiParams.frameFormat  = SPI_POL1_PHA0;
-    spiParams.bitRate      = 1000000;   //250000;
-    spiParams.dataSize     = 16;
-
-    spiHandle = SPI_open(Board_SPI_EXPIO_SMPTE, &spiParams);
-
-    /* Create the SMPTE object handle */
-    SMPTE_Params_init(&smpteParams);
-
-    smpteParams.spiHandle = spiHandle;
-    smpteParams.gpioCS    = 0;
-
-    g_smpteHandle = SMPTE_create(&smpteParams);
-
-    /* Create semaphore for smpte interrupt signal */
-    g_smpteIntSemaphore = Semaphore_create(0, NULL, NULL);
-
     /* Create interrupt read task */
     Error_init(&eb);
+
     Task_Params_init(&taskParams);
+
     taskParams.stackSize = 1024;
     taskParams.priority  = 10;
+    taskParams.arg0      = (UArg)handle;
+
     Task_create((Task_FuncPtr)SMPTEReadTask, &taskParams, &eb);
 
     /* Setup the GPIO pin interrupt handler and enable it */
@@ -199,87 +173,48 @@ bool SMPTE_init(void)
 	return true;
 }
 
-/* The SMPTE board INT pin handler gets called when the pin goes low. This indicates
- * the SMPTE board has decoded a time packet and the data is available. So, we queue
- * up a software interrupt to read the data and exit the hardware interrupt as
- * quickly as possible. The SWI will execute at a higher priority than task threads
- * and the data will be delivered at that point. THe SWI serializes the SPI port
- * between decode interrupts and other tasks sending commands to the SMPTE
- * board processor.
- */
-
+/* interrupts not used currently, but this is the hanler function */
 Void gpioSMPTEHwi(unsigned int index)
 {
-    /* wake up the SPI read task to read the SMPTE time code packet data */
-    Semaphore_post(g_smpteIntSemaphore);
+
 }
+
+/* This task is the main SMPTE slave reader. It sits blocked waiting to read any
+ * time code data clocked in over SPI from the SMPTE daughter card. When a read
+ * completes, the data is passed on for further processing.
+ */
 
 Void SMPTEReadTask(UArg arg0, UArg arg1)
 {
     uint16_t txbuf[4];
     uint16_t rxbuf[4];
-    uint16_t txbuf2[4];
-    uint16_t rxbuf2[4];
-    SPI_Transaction transaction1;
-    SPI_Transaction transaction2;
+    SPI_Transaction transaction;
     uint32_t key;
+
+    SMPTE_Handle smpteHandle = (SMPTE_Handle)arg0;
 
     while (TRUE)
     {
-        /* Block until a semaphore is posted indicating a SMPTE
-         * time code packet has been decoded and available to read.
-         */
-        Semaphore_pend(g_smpteIntSemaphore, BIOS_WAIT_FOREVER);
-
-        /* Serialize access to SMPTE controller */
-        key = GateMutex_enter(GateMutex_handle(&(g_smpteHandle->gate)));
-
-        /*** Send the command ***/
-
-        transaction1.count = 1;
-        transaction1.txBuf = (Ptr)&txbuf[0];
-        transaction1.rxBuf = (Ptr)&rxbuf[0];
-
-        /* Set the read flag to send response */
-        txbuf[0] = SMPTE_REG_SET(SMPTE_REG_DATA) | SMPTE_F_READ;
-        rxbuf[0] = 0;
-
-        /* Send the SPI transaction */
-        SPI_transfer(g_smpteHandle->spiHandle, &transaction1);
+        memset(txbuf, 0, sizeof(txbuf));
+        memset(rxbuf, 0, sizeof(txbuf));
 
         /*** Read the data ***/
-
-        transaction2.count = 3;
-        transaction2.txBuf = (Ptr)&txbuf2[0];
-        transaction2.rxBuf = (Ptr)&rxbuf2[0];
-
-        txbuf2[0] = txbuf2[2] = txbuf2[3] = 0;
-        rxbuf2[1] = rxbuf2[2] = rxbuf2[3] = 0;
-
-        /* Allow time for slave to enable its receiver */
-        Task_sleep(6);
+        transaction.count = 3;
+        transaction.txBuf = (Ptr)&txbuf[0];
+        transaction.rxBuf = (Ptr)&rxbuf[0];
 
         /* Send the SPI transaction */
-        SPI_transfer(g_smpteHandle->spiHandle, &transaction2);
+        SPI_transfer(smpteHandle->spiHandle, &transaction);
 
         /* Pull out time members into global data buffer */
         key = Hwi_disable();
-        g_sys.smpteTime.flags = (uint8_t)((rxbuf2[0]) & 0xFF);
-        g_sys.smpteTime.frame = (uint8_t)((rxbuf2[1]) & 0xFF);
-        g_sys.smpteTime.secs  = (uint8_t)((rxbuf2[1] >> 8) & 0xFF);
-        g_sys.smpteTime.mins  = (uint8_t)((rxbuf2[2]) & 0xFF);
-        g_sys.smpteTime.hour  = (uint8_t)((rxbuf2[2] >> 8) & 0xFF);
+        g_sys.smpteTime.flags = (uint8_t)((rxbuf[0]) & 0xFF);
+        g_sys.smpteTime.frame = (uint8_t)((rxbuf[1]) & 0xFF);
+        g_sys.smpteTime.secs  = (uint8_t)((rxbuf[1] >> 8) & 0xFF);
+        g_sys.smpteTime.mins  = (uint8_t)((rxbuf[2]) & 0xFF);
+        g_sys.smpteTime.hour  = (uint8_t)((rxbuf[2] >> 8) & 0xFF);
         g_sys.smpteTime.tens  = 0;
         Hwi_restore(key);
-
-        /* Leave thread safe access to SMPTE controller */
-        GateMutex_leave(GateMutex_handle(&(g_smpteHandle->gate)), key);
-
-        //System_printf("%2.2u:%2.2u:%2.2u:%2.2u\n",
-        //              g_sys.smpteTime.hour, g_sys.smpteTime.mins,
-        //              g_sys.smpteTime.secs, g_sys.smpteTime.frame);
-        //System_flush();
-
 
         /* Signal the TCP worker thread that position has changed */
         Event_post(g_eventTransport, Event_Id_00);
@@ -290,70 +225,59 @@ Void SMPTEReadTask(UArg arg0, UArg arg1)
 // Read/Write a command to the SMPTE slave board
 //*****************************************************************************
 
-static bool SMPTE_WriteReg(uint16_t opcode)
+static bool SMPTE_WriteReg(SMPTE_Handle handle, uint16_t reg)
 {
     bool success;
-    uint16_t reply = 0;
-    SPI_Transaction transaction;
-    IArg key;
+    I2C_Transaction i2cTransaction;
 
     /* Serialize access to SMPTE controller */
-    key = GateMutex_enter(GateMutex_handle(&(g_smpteHandle->gate)));
+    IArg key = GateMutex_enter(handle->gateHandle);
 
-    transaction.count = 1;
-    transaction.txBuf = (Ptr)&opcode;
-    transaction.rxBuf = (Ptr)&reply;
+    uint16_t txWord = reg;
+    uint16_t rxWord = 0;
 
-    /* Send the SPI transaction */
-    success = SPI_transfer(g_smpteHandle->spiHandle, &transaction);
+    i2cTransaction.writeCount = 2;
+    i2cTransaction.writeBuf   = &txWord;
+    i2cTransaction.readCount  = 0;
+    i2cTransaction.readBuf    = &rxWord;
+
+    i2cTransaction.slaveAddress = SMPTE_I2C_WRITE;
+
+    /* Initiate SPI transfer */
+    success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
 
     /* Leave safe access to SMPTE controller */
-    GateMutex_leave(GateMutex_handle(&(g_smpteHandle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 
     return success;
 }
 
-static bool SMPTE_ReadReg(uint16_t opcode, uint16_t *result)
+static bool SMPTE_ReadReg(SMPTE_Handle handle, uint16_t reg, uint16_t *result)
 {
     bool success;
-    uint16_t txbuf[2];
-    uint16_t rxbuf[2];
-    SPI_Transaction transaction;
-    IArg key;
+    I2C_Transaction i2cTransaction;
 
     /* Serialize access to SMPTE controller */
-    key = GateMutex_enter(GateMutex_handle(&(g_smpteHandle->gate)));
+    IArg key = GateMutex_enter(handle->gateHandle);
 
-    /* Set the read flag to send response */
-    txbuf[0] = opcode | SMPTE_F_READ;
-    rxbuf[0] = 0;
+    uint16_t txWord = reg;
+    uint16_t rxWord = 0;
 
-    /* Send the command */
-    transaction.count = 1;
-    transaction.txBuf = (Ptr)&txbuf[0];
-    transaction.rxBuf = (Ptr)&rxbuf[0];
+    i2cTransaction.writeCount = 2;
+    i2cTransaction.writeBuf   = &txWord;
+    i2cTransaction.readCount  = 2;
+    i2cTransaction.readBuf    = &rxWord;
 
-    /* Send the SPI transaction */
-    success = SPI_transfer(g_smpteHandle->spiHandle, &transaction);
+    i2cTransaction.slaveAddress = SMPTE_I2C_READ;
 
-    txbuf[0] = rxbuf[0] = 0;
-
-    /* Allow time for slave to enable its receiver */
-    Task_sleep(6);
-
-    /* Read the response */
-    transaction.count = 1;
-    transaction.txBuf = (Ptr)&txbuf[0];
-    transaction.rxBuf = (Ptr)&rxbuf[0];
-
-    /* Send the SPI transaction */
-    success = SPI_transfer(g_smpteHandle->spiHandle, &transaction);
+    /* Initiate SPI transfer */
+    success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
 
     if (success)
-        *result = rxbuf[0];
+        *result = rxWord;
 
     /* Leave thread safe access to SMPTE controller */
-    GateMutex_leave(GateMutex_handle(&(g_smpteHandle->gate)), key);
+    GateMutex_leave(handle->gateHandle, key);
 
     return success;
 }
@@ -364,14 +288,14 @@ static bool SMPTE_ReadReg(uint16_t opcode, uint16_t *result)
 
 /* Test for presence of SMPTE controller daughter card */
 
-bool SMPTE_probe(void)
+bool SMPTE_probe(SMPTE_Handle handle)
 {
     uint16_t cmd;
     uint16_t revid = 0;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_REVID);
 
-    if (!SMPTE_ReadReg(cmd, &revid))
+    if (!SMPTE_ReadReg(handle, cmd, &revid))
         return false;
 
     return (revid == SMPTE_REVID) ? true : false;
@@ -379,13 +303,13 @@ bool SMPTE_probe(void)
 
 /* Get SMPTE module firmware version */
 
-bool SMPTE_get_revid(uint16_t *revid)
+bool SMPTE_get_revid(SMPTE_Handle handle, uint16_t *revid)
 {
     uint16_t cmd;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_REVID);
 
-    if (!SMPTE_ReadReg(cmd, revid))
+    if (!SMPTE_ReadReg(handle, cmd, revid))
         return false;
 
     return true;
@@ -395,7 +319,7 @@ bool SMPTE_get_revid(uint16_t *revid)
 // SMPTE Encoder Commands
 //*****************************************************************************
 
-bool SMPTE_encoder_start(bool reset)
+bool SMPTE_encoder_start(SMPTE_Handle handle, bool reset)
 {
     uint16_t cmd;
 
@@ -411,10 +335,10 @@ bool SMPTE_encoder_start(bool reset)
 
     g_sys.smpteMode = STC_SMPTE_ENCODER;
 
-    return SMPTE_WriteReg(cmd);
+    return SMPTE_WriteReg(handle, cmd);
 }
 
-bool SMPTE_encoder_stop()
+bool SMPTE_encoder_stop(SMPTE_Handle handle)
 {
     uint16_t cmd;
 
@@ -423,35 +347,36 @@ bool SMPTE_encoder_stop()
 
     g_sys.smpteMode = STC_SMPTE_OFF;
 
-    return SMPTE_WriteReg(cmd);
+    return SMPTE_WriteReg(handle, cmd);
 }
 
 /* Set the encoder starting time in HH:MM:SS:Frame.
  * The encoder must not be running when calling this.
  */
-bool SMPTE_encoder_set_time(uint8_t hours, uint8_t mins,
-                              uint8_t secs, uint8_t frame)
+bool SMPTE_encoder_set_time(SMPTE_Handle handle,
+                            uint8_t hours, uint8_t mins,
+                            uint8_t secs, uint8_t frame)
 {
     uint16_t cmd;
 
     /* Encoder must be stopped before changing the time */
-    SMPTE_encoder_stop();
+    SMPTE_encoder_stop(handle);
 
     /* Set the hours register */
     cmd = SMPTE_REG_SET(SMPTE_REG_HOUR) | SMPTE_DATA_SET(hours);
-    SMPTE_WriteReg(cmd);
+    SMPTE_WriteReg(handle, cmd);
 
     /* Set the minutes register */
     cmd = SMPTE_REG_SET(SMPTE_REG_MINS) | SMPTE_DATA_SET(mins);
-    SMPTE_WriteReg(cmd);
+    SMPTE_WriteReg(handle, cmd);
 
     /* Set the seconds register */
     cmd = SMPTE_REG_SET(SMPTE_REG_SECS) | SMPTE_DATA_SET(secs);
-    SMPTE_WriteReg(cmd);
+    SMPTE_WriteReg(handle, cmd);
 
     /* Set the frame register */
     cmd = SMPTE_REG_SET(SMPTE_REG_FRAME) | SMPTE_DATA_SET(frame);
-    SMPTE_WriteReg(cmd);
+    SMPTE_WriteReg(handle, cmd);
 
     return true;
 }
@@ -460,30 +385,30 @@ bool SMPTE_encoder_set_time(uint8_t hours, uint8_t mins,
 // SMPTE Decoder Commands
 //*****************************************************************************
 
-bool SMPTE_decoder_start(void)
+bool SMPTE_decoder_start(SMPTE_Handle handle)
 {
     uint16_t cmd;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_DECCTL) |
           SMPTE_DECCTL_FPS(g_sys.cfgSTC.smpteFPS) |
-          SMPTE_DECCTL_INT |
+          /*SMPTE_DECCTL_INT | */
           SMPTE_DECCTL_ENABLE;
 
-    GPIO_enableInt(Board_SMPTE_INT_N);
+    //GPIO_enableInt(Board_SMPTE_INT_N);
 
-    return SMPTE_WriteReg(cmd);
+    return SMPTE_WriteReg(handle, cmd);
 }
 
-bool SMPTE_decoder_stop(void)
+bool SMPTE_decoder_stop(SMPTE_Handle handle)
 {
     uint16_t cmd;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_DECCTL) |
           SMPTE_DECCTL_DISABLE;
 
-    GPIO_disableInt(Board_SMPTE_INT_N);
+    //GPIO_disableInt(Board_SMPTE_INT_N);
 
-    return SMPTE_WriteReg(cmd);
+    return SMPTE_WriteReg(handle, cmd);
 }
 
 /* End-Of-File */

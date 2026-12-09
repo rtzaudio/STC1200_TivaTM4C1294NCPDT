@@ -966,24 +966,24 @@ void cmd_smpte(int argc, char *argv[])
 
     if (strcmp(argv[0], "start") == 0)
     {
-        SMPTE_encoder_start(true);
+        SMPTE_encoder_start(g_sys.handleSMPTE, true);
         CLI_puts("START\n");
     }
     else if (strcmp(argv[0], "stop") == 0)
     {
-        SMPTE_encoder_stop();
+        SMPTE_encoder_stop(g_sys.handleSMPTE);
         CLI_puts("STOP\n");
     }
     else if (strcmp(argv[0], "resume") == 0)
     {
-        SMPTE_encoder_start(false);
+        SMPTE_encoder_start(g_sys.handleSMPTE, false);
         CLI_puts("RESUME\n");
     }
     else if (strcmp(argv[0], "revid") == 0)
     {
         char buf[16];
         uint16_t revid = 0;
-        SMPTE_get_revid(&revid);
+        SMPTE_get_revid(g_sys.handleSMPTE, &revid);
         sprintf(buf, "REVID %04X\n", revid);
         CLI_puts(buf);
     }

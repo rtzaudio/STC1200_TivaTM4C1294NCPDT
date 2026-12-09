@@ -638,4 +638,68 @@ void BurnMACAddress(void)
 }
 #endif
 
+
+//*****************************************************************************
+// Config Data
+//*****************************************************************************
+
+int ConfigSave(int level)
+{
+    /* Copy the current runtime track state table to the configuration
+     * track state table and save to EEPROM. Next time the application
+     * loads it will load whatever track states are stored in EPROM.
+     */
+
+    if (level > 0)
+    {
+        /* Set current track states the defaults */
+        memcpy(g_sys.cfgSTC.trackState, g_sys.trackState, DCS_NUM_TRACKS);
+
+        /* Set current tape speed as the default */
+        g_sys.cfgSTC.tapeSpeed = (uint8_t)g_sys.tapeSpeed;
+    }
+
+    /* Write the parameters to EEPROM */
+    return SysParamsWrite(&g_sys.cfgSTC);
+}
+
+/* Load system configuration from EPROM */
+
+int ConfigLoad(int level)
+{
+    int rc;
+
+    if ((rc = SysParamsRead(&g_sys.cfgSTC)) == 0)
+    {
+        if (level > 0)
+        {
+            /* Set current track states the defaults */
+            memcpy(g_sys.trackState, g_sys.cfgSTC.trackState, DCS_NUM_TRACKS);
+
+            /* Set current tape speed as the default */
+            g_sys.tapeSpeed = g_sys.cfgSTC.tapeSpeed;
+        }
+    }
+
+    return rc;
+}
+
+/* Reset current configuration to defaults */
+
+int ConfigReset(int level)
+{
+    InitSysDefaults(&g_sys.cfgSTC);
+
+    if (level > 0)
+    {
+        /* Set current track states the defaults */
+        memcpy(g_sys.trackState, g_sys.cfgSTC.trackState, DCS_NUM_TRACKS);
+
+        /* Set current tape speed as the default */
+        g_sys.tapeSpeed = g_sys.cfgSTC.tapeSpeed;
+    }
+
+    return 0;
+}
+
 // End-Of-File
