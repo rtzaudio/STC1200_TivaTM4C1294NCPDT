@@ -89,10 +89,9 @@ const SMPTE_Params SMPTE_defaultParams = {
 };
 
 /* Static Function Prototypes */
-static bool SMPTE_WriteReg(SMPTE_Handle handle, uint16_t reg);
-static bool SMPTE_ReadReg(SMPTE_Handle handle, uint16_t reg, uint16_t *result);
 static Void gpioSMPTEHwi(unsigned int index);
 static Void SMPTEReadTask(UArg arg0, UArg arg1);
+static bool SMPTE_Transaction(SMPTE_Handle handle, uint16_t cmd, uint16_t* reply);
 
 //*****************************************************************************
 // SMPTE Controller Construction/Destruction
@@ -225,7 +224,7 @@ Void SMPTEReadTask(UArg arg0, UArg arg1)
 // Read/Write a command to the SMPTE slave board
 //*****************************************************************************
 
-static bool SMPTE_WriteReg(SMPTE_Handle handle, uint16_t reg)
+static bool SMPTE_Transaction(SMPTE_Handle handle, uint16_t cmd, uint16_t* reply)
 {
     bool success;
     I2C_Transaction i2cTransaction;
@@ -233,50 +232,35 @@ static bool SMPTE_WriteReg(SMPTE_Handle handle, uint16_t reg)
     /* Serialize access to SMPTE controller */
     IArg key = GateMutex_enter(handle->gateHandle);
 
-    uint16_t txWord = reg;
+    uint16_t txWord = cmd;
     uint16_t rxWord = 0;
 
-    i2cTransaction.writeCount = 2;
-    i2cTransaction.writeBuf   = &txWord;
-    i2cTransaction.readCount  = 0;
-    i2cTransaction.readBuf    = &rxWord;
-
-    i2cTransaction.slaveAddress = SMPTE_I2C_WRITE;
-
-    /* Initiate SPI transfer */
-    success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
-
-    /* Leave safe access to SMPTE controller */
-    GateMutex_leave(handle->gateHandle, key);
-
-    return success;
-}
-
-static bool SMPTE_ReadReg(SMPTE_Handle handle, uint16_t reg, uint16_t *result)
-{
-    bool success;
-    I2C_Transaction i2cTransaction;
-
-    /* Serialize access to SMPTE controller */
-    IArg key = GateMutex_enter(handle->gateHandle);
-
-    uint16_t txWord = reg;
-    uint16_t rxWord = 0;
+    i2cTransaction.slaveAddress = SMPTE_I2C_ADDR;
 
     i2cTransaction.writeCount = 2;
     i2cTransaction.writeBuf   = &txWord;
     i2cTransaction.readCount  = 2;
     i2cTransaction.readBuf    = &rxWord;
 
-    i2cTransaction.slaveAddress = SMPTE_I2C_READ;
-
-    /* Initiate SPI transfer */
+    /* Send the command request */
     success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
 
-    if (success)
-        *result = rxWord;
+#if 0
+    i2cTransaction.writeCount = 0;
+    i2cTransaction.writeBuf   = &txWord;
+    i2cTransaction.readCount  = 2;
+    i2cTransaction.readBuf    = &rxWord;
 
-    /* Leave thread safe access to SMPTE controller */
+    /* Read the reply */
+    //success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
+#endif
+
+    if (reply)
+    {
+        *reply = rxWord;
+    }
+
+    /* Leave safe access to SMPTE controller */
     GateMutex_leave(handle->gateHandle, key);
 
     return success;
@@ -295,10 +279,10 @@ bool SMPTE_probe(SMPTE_Handle handle)
 
     cmd = SMPTE_REG_SET(SMPTE_REG_REVID);
 
-    if (!SMPTE_ReadReg(handle, cmd, &revid))
+    if (!SMPTE_Transaction(handle, cmd, &revid))
         return false;
 
-    return (revid == SMPTE_REVID) ? true : false;
+    return (revid == SMPTE_CARD_REVID) ? true : false;
 }
 
 /* Get SMPTE module firmware version */
@@ -306,11 +290,14 @@ bool SMPTE_probe(SMPTE_Handle handle)
 bool SMPTE_get_revid(SMPTE_Handle handle, uint16_t *revid)
 {
     uint16_t cmd;
+    uint16_t reply = 0;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_REVID);
 
-    if (!SMPTE_ReadReg(handle, cmd, revid))
+    if (!SMPTE_Transaction(handle, cmd, &reply))
         return false;
+
+    *revid = reply;
 
     return true;
 }
@@ -322,6 +309,7 @@ bool SMPTE_get_revid(SMPTE_Handle handle, uint16_t *revid)
 bool SMPTE_encoder_start(SMPTE_Handle handle, bool reset)
 {
     uint16_t cmd;
+    uint16_t reply = 0;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_ENCCTL) |
           SMPTE_ENCCTL_FPS(g_sys.cfgSTC.smpteFPS) |
@@ -335,19 +323,26 @@ bool SMPTE_encoder_start(SMPTE_Handle handle, bool reset)
 
     g_sys.smpteMode = STC_SMPTE_ENCODER;
 
-    return SMPTE_WriteReg(handle, cmd);
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
+
+    return true;
 }
 
 bool SMPTE_encoder_stop(SMPTE_Handle handle)
 {
     uint16_t cmd;
+    uint16_t reply = 0;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_ENCCTL) |
           SMPTE_ENCCTL_DISABLE;
 
     g_sys.smpteMode = STC_SMPTE_OFF;
 
-    return SMPTE_WriteReg(handle, cmd);
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
+
+    return true;
 }
 
 /* Set the encoder starting time in HH:MM:SS:Frame.
@@ -358,25 +353,34 @@ bool SMPTE_encoder_set_time(SMPTE_Handle handle,
                             uint8_t secs, uint8_t frame)
 {
     uint16_t cmd;
+    uint16_t reply = 0;
 
     /* Encoder must be stopped before changing the time */
     SMPTE_encoder_stop(handle);
 
     /* Set the hours register */
     cmd = SMPTE_REG_SET(SMPTE_REG_HOUR) | SMPTE_DATA_SET(hours);
-    SMPTE_WriteReg(handle, cmd);
+
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
 
     /* Set the minutes register */
     cmd = SMPTE_REG_SET(SMPTE_REG_MINS) | SMPTE_DATA_SET(mins);
-    SMPTE_WriteReg(handle, cmd);
+
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
 
     /* Set the seconds register */
     cmd = SMPTE_REG_SET(SMPTE_REG_SECS) | SMPTE_DATA_SET(secs);
-    SMPTE_WriteReg(handle, cmd);
+
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
 
     /* Set the frame register */
     cmd = SMPTE_REG_SET(SMPTE_REG_FRAME) | SMPTE_DATA_SET(frame);
-    SMPTE_WriteReg(handle, cmd);
+
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
 
     return true;
 }
@@ -388,27 +392,30 @@ bool SMPTE_encoder_set_time(SMPTE_Handle handle,
 bool SMPTE_decoder_start(SMPTE_Handle handle)
 {
     uint16_t cmd;
+    uint16_t reply = 0;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_DECCTL) |
           SMPTE_DECCTL_FPS(g_sys.cfgSTC.smpteFPS) |
-          /*SMPTE_DECCTL_INT | */
           SMPTE_DECCTL_ENABLE;
 
-    //GPIO_enableInt(Board_SMPTE_INT_N);
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
 
-    return SMPTE_WriteReg(handle, cmd);
+    return true;
 }
 
 bool SMPTE_decoder_stop(SMPTE_Handle handle)
 {
     uint16_t cmd;
+    uint16_t reply = 0;
 
     cmd = SMPTE_REG_SET(SMPTE_REG_DECCTL) |
           SMPTE_DECCTL_DISABLE;
 
-    //GPIO_disableInt(Board_SMPTE_INT_N);
+    if (!SMPTE_Transaction(handle, cmd, &reply))
+        return false;
 
-    return SMPTE_WriteReg(handle, cmd);
+    return true;
 }
 
 /* End-Of-File */
