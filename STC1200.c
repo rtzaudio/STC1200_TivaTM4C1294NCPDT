@@ -480,6 +480,9 @@ void Init_Application(void)
         /* Assume we have a working DCS for now */
         g_sys.dcsFound = true;
 
+        /* settling time */
+        Task_sleep(250);
+
         /* Attempt to read track configuration from DCS */
         if (!Track_GetCount(&g_sys.trackCount))
         {
@@ -690,7 +693,7 @@ Void MainTaskFxn(UArg arg0, UArg arg1)
         if (!Mailbox_pend(g_mailboxCommand, &msgCmd, timeout))
         {
             /* read the time and date */
-            RTC_GetDateTime(&timeDate);
+            //RTC_GetDateTime(&timeDate);
 
             g_sys.timeDate = timeDate;
 
