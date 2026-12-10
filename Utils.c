@@ -102,7 +102,7 @@
 #include "IPCMessage.h"
 #include "Utils.h"
 #include "SMPTE.h"
-#include "MIDITask.h"
+#include "MidiTask.h"
 
 //*****************************************************************************
 // FATFS Helpers
