@@ -446,6 +446,7 @@ void Init_Application(void)
     size_t i;
     Task_Params taskParams;
     Error_Block eb;
+    bool success;
 
     /* Initialize the EMAC with address loaded in Init_Peripherals() prior */
     Board_initEMAC();
@@ -555,15 +556,16 @@ void Init_Application(void)
     Task_create((Task_FuncPtr)LocateTaskFxn, &taskParams, &eb);
 
     /* Attempt to initialize the SMPTE daughter card if installed */
-    if (SMPTE_probe(g_sys.handleSMPTE))
+    success = SMPTE_probe(g_sys.handleSMPTE);
+
     {
         g_sys.smpteFound = true;
         /* Start the SMPTE reader task on the SMPTE card SPI port */
         SMPTE_startup(g_sys.handleSMPTE);
         /* Ensure encoder is stopped */
-        SMPTE_encoder_stop(g_sys.handleSMPTE);
+        //SMPTE_encoder_stop(g_sys.handleSMPTE);
         /* Enable the decoder to read data */
-        SMPTE_decoder_start(g_sys.handleSMPTE);
+        //SMPTE_decoder_start(g_sys.handleSMPTE);
     }
 
     /* Startup the MIDI services tasks */

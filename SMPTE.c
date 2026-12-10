@@ -239,21 +239,23 @@ static bool SMPTE_Transaction(SMPTE_Handle handle, uint16_t cmd, uint16_t* reply
 
     i2cTransaction.writeCount = 2;
     i2cTransaction.writeBuf   = &txWord;
-    i2cTransaction.readCount  = 2;
+    i2cTransaction.readCount  = 0;
     i2cTransaction.readBuf    = &rxWord;
 
     /* Send the command request */
     success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
 
-#if 0
+    Task_sleep(20);
+
+    i2cTransaction.slaveAddress = SMPTE_I2C_ADDR;
+
     i2cTransaction.writeCount = 0;
     i2cTransaction.writeBuf   = &txWord;
     i2cTransaction.readCount  = 2;
     i2cTransaction.readBuf    = &rxWord;
 
     /* Read the reply */
-    //success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
-#endif
+    success = I2C_transfer(handle->i2cHandle, &i2cTransaction);
 
     if (reply)
     {
