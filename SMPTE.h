@@ -53,9 +53,6 @@
 
 /*** DATA STRUCTURES *******************************************************/
 
-#define SMPTE_I2C_WRITE (0x4E >> 1)     /* SMPTE device addr for WRITES   */
-#define SMPTE_I2C_READ  (0x4F >> 1)     /* SMPTE device addr for READS    */
-
 typedef struct SMPTE_Params {
     uint32_t            gpioCS;         /* SPI port CS defined in Board.h */
     SPI_Handle          spiHandle;      /* SPI timecode reader port       */
