@@ -232,7 +232,7 @@ static bool SMPTE_Transaction(SMPTE_Handle handle, uint16_t cmd, uint16_t* reply
     /* Serialize access to SMPTE controller */
     IArg key = GateMutex_enter(handle->gateHandle);
 
-    uint16_t txWord = 0xABCD;   //cmd;
+    uint16_t txWord = cmd;
     uint16_t rxWord = 0;
 
     i2cTransaction.slaveAddress = SMPTE_I2C_ADDR;
@@ -279,7 +279,7 @@ bool SMPTE_probe(SMPTE_Handle handle)
     uint16_t cmd;
     uint16_t revid = 0;
 
-    cmd = SMPTE_REG_SET(SMPTE_REG_REVID);
+    cmd = SMPTE_REG_SET(SMPTE_REG_REVID) | SMPTE_DATA_SET(0xBC);
 
     if (!SMPTE_Transaction(handle, cmd, &revid))
         return false;
